@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>أرشيف العمل</title>
+<meta name="description" content="أرشيف شخصي للتقارير والفاكسات — يعمل بدون إنترنت.">
+<meta name="theme-color" content="#0f5c56">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="أرشيف العمل">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/><path d="M10 12h5"/><path d="M10 16h3"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">أرشيف العمل</div>
+        <div class="brand-sub">تقارير وفاكسات محفوظة على جهازك</div>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-nav="library" role="tab">المكتبة</button>
+      <button class="tab" data-nav="add" role="tab">إضافة</button>
+      <button class="tab" data-nav="people" role="tab">الأشخاص</button>
+      <button class="tab" data-nav="backup" role="tab">النسخ الاحتياطي</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+  <!-- ================= LIBRARY ================= -->
+  <section id="view-library">
+    <div class="page-head">
+      <h2>المكتبة</h2>
+      <span class="count" id="lib-count"></span>
+    </div>
+
+    <div class="card searchbar">
+      <div class="field search-cell">
+        <label for="q">بحث</label>
+        <div class="search-input-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="q" class="input" type="search" placeholder="اسم شخص، كلمة في العنوان، أو تاريخ مثل 2026-12-13" autocomplete="off">
+        </div>
+      </div>
+      <div class="field">
+        <label for="from">من تاريخ</label>
+        <input id="from" class="input" type="date">
+      </div>
+      <div class="field">
+        <label for="to">إلى تاريخ</label>
+        <input id="to" class="input" type="date">
+      </div>
+      <div class="field">
+        <label aria-hidden="true">&nbsp;</label>
+        <button class="btn" id="clear-filters" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          مسح
+        </button>
+      </div>
+    </div>
+
+    <div id="lib-list"></div>
+  </section>
+
+  <!-- ================= ADD / EDIT ================= -->
+  <section id="view-add" class="hidden">
+    <div class="page-head">
+      <h2 id="form-title">إضافة عنصر جديد</h2>
+    </div>
+    <div class="form-wrap">
+      <form class="card form-card" id="entry-form" novalidate>
+        <div class="field">
+          <label>الصور</label>
+          <div class="dropzone" id="dropzone">
+            <div id="dz-empty">
+              <div style="font-weight:600;color:#3d4d4a;margin-bottom:4px">أضف صورة أو أكثر للورقة</div>
+              <div class="hint">صوّر التقرير أو الفاكس، أو اختر صورًا محفوظة على الجهاز.</div>
+            </div>
+            <div class="thumbs" id="form-thumbs"></div>
+            <div class="dropzone-actions">
+              <button class="btn btn-sm" type="button" id="pick-files">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-6 6"/></svg>
+                اختيار صور
+              </button>
+              <button class="btn btn-sm" type="button" id="pick-camera">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>
+                التقاط صورة
+              </button>
+            </div>
+            <input type="file" id="file-input" accept="image/*" multiple class="hidden">
+            <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden">
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="f-date">التاريخ</label>
+            <input id="f-date" class="input" type="date" required>
+          </div>
+          <div class="field">
+            <label for="f-type">النوع</label>
+            <select id="f-type" class="select">
+              <option value="تقرير">تقرير</option>
+              <option value="فاكس">فاكس</option>
+              <option value="أخرى">أخرى</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-title">العنوان أو الوصف</label>
+          <input id="f-title" class="input" type="text" placeholder="مثال: تقرير صيانة الرادار — وردية صباحية" autocomplete="off">
+        </div>
+
+        <div class="field">
+          <label>الأشخاص معي</label>
+          <div class="chips" id="people-chips"></div>
+          <div class="inline-add">
+            <input id="new-person" class="input" type="text" placeholder="إضافة اسم جديد للقائمة" autocomplete="off">
+            <button class="btn btn-sm" type="button" id="add-person-btn">إضافة للقائمة</button>
+          </div>
+          <div class="hint">اختر الأسماء من القائمة، وأضف أي اسم جديد مرة واحدة ليظهر بعدها دائمًا.</div>
+        </div>
+
+        <div class="field">
+          <label for="f-notes">ملاحظات (اختياري)</label>
+          <textarea id="f-notes" class="textarea" placeholder="أي تفاصيل إضافية"></textarea>
+        </div>
+
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit" id="save-btn">حفظ</button>
+          <button class="btn" type="button" id="cancel-btn">إلغاء</button>
+          <span class="spacer"></span>
+          <span class="error-msg" id="form-error"></span>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ================= ENTRY DETAIL ================= -->
+  <section id="view-entry" class="hidden">
+    <div class="detail-head">
+      <button class="btn btn-ghost btn-sm" type="button" id="back-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6l6 6-6 6"/></svg>
+        رجوع
+      </button>
+      <div class="grow">
+        <h2 class="detail-title" id="d-title"></h2>
+        <div class="detail-sub" id="d-sub"></div>
+      </div>
+      <div class="detail-actions">
+        <button class="btn btn-sm" type="button" id="print-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M8 17h8v4H8z"/></svg>
+          طباعة / PDF
+        </button>
+        <button class="btn btn-sm" type="button" id="edit-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M14 6l4 4"/></svg>
+          تعديل
+        </button>
+        <button class="btn btn-sm btn-danger" type="button" id="delete-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/></svg>
+          حذف
+        </button>
+      </div>
+    </div>
+    <div class="card detail-card" id="d-meta-card">
+      <dl class="detail-grid" id="d-meta"></dl>
+    </div>
+    <div class="photos" id="d-photos"></div>
+  </section>
+
+  <!-- ================= PEOPLE ================= -->
+  <section id="view-people" class="hidden">
+    <div class="page-head">
+      <h2>الأشخاص</h2>
+      <span class="count" id="people-count"></span>
+    </div>
+    <div class="form-wrap">
+      <div class="card panel">
+        <h3>قائمة الأسماء</h3>
+        <p>هذه الأسماء تظهر عند إضافة عنصر جديد. أضف اسمًا مرة واحدة واستخدمه بعد ذلك.</p>
+        <div class="inline-add" style="margin-bottom:16px">
+          <input id="person-name" class="input" type="text" placeholder="اسم الشخص" autocomplete="off">
+          <button class="btn btn-primary btn-sm" type="button" id="person-add">إضافة</button>
+        </div>
+        <div class="people-list" id="people-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= BACKUP ================= -->
+  <section id="view-backup" class="hidden">
+    <div class="page-head">
+      <h2>النسخ الاحتياطي</h2>
+    </div>
+    <div class="form-wrap">
+      <div class="card panel">
+        <h3>حالة الأرشيف</h3>
+        <div class="stat-row">
+          <div class="stat"><div class="v" id="stat-entries">0</div><div class="k">عنصر</div></div>
+          <div class="stat"><div class="v" id="stat-photos">0</div><div class="k">صورة</div></div>
+          <div class="stat"><div class="v" id="stat-people">0</div><div class="k">اسم في القائمة</div></div>
+          <div class="stat"><div class="v" id="stat-size">0</div><div class="k">حجم التخزين</div></div>
+        </div>
+        <p style="margin-top:14px;margin-bottom:0">كل شيء محفوظ داخل المتصفح على هذا الجهاز، ويعمل بدون إنترنت.</p>
+      </div>
+
+      <div class="card panel">
+        <h3>تصدير نسخة</h3>
+        <p>ملف واحد يحتوي كل العناصر والصور والأسماء. احفظه على فلاشة أو في مكان آمن.</p>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" id="export-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M8 11l4 4 4-4"/><path d="M5 19h14"/></svg>
+            تصدير نسخة احتياطية
+          </button>
+        </div>
+      </div>
+
+      <div class="card panel">
+        <h3>استيراد نسخة</h3>
+        <p>اختر ملف نسخة احتياطية سبق تصديره. سيتم إضافة العناصر غير الموجودة، دون حذف ما هو موجود الآن.</p>
+        <div class="actions">
+          <button class="btn" type="button" id="import-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M8 9l4-4 4 4"/><path d="M5 19h14"/></svg>
+            استيراد من ملف
+          </button>
+          <input type="file" id="import-file" accept=".json,application/json" class="hidden">
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="app-foot">
+  <div>أرشيف العمل — يعمل بدون إنترنت</div>
+  <div class="maker" style="margin-top:4px">Made by Mohamed Belal</div>
+</footer>
+
+<div class="toast-wrap" id="toasts"></div>
+<div id="modal-host"></div>
+<div id="lightbox-host"></div>
+<div id="print-root"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
