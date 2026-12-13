@@ -32,6 +32,7 @@
     </div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-nav="library" role="tab">المكتبة</button>
+      <button class="tab" data-nav="folder" role="tab">المجلد</button>
       <button class="tab" data-nav="add" role="tab">إضافة</button>
       <button class="tab" data-nav="people" role="tab">الأشخاص</button>
       <button class="tab" data-nav="backup" role="tab">النسخ الاحتياطي</button>
@@ -43,6 +44,7 @@
 
   <!-- ================= LIBRARY ================= -->
   <section id="view-library">
+    <div id="folder-banner"></div>
     <div class="page-head">
       <h2>المكتبة</h2>
       <span class="count" id="lib-count"></span>
@@ -74,6 +76,28 @@
     </div>
 
     <div id="lib-list"></div>
+  </section>
+
+  <!-- ================= FOLDER ================= -->
+  <section id="view-folder" class="hidden">
+    <div class="page-head">
+      <h2>مجلد الأرشيف</h2>
+    </div>
+    <div class="form-wrap">
+      <div class="card panel">
+        <h3>أين تُحفظ بياناتك</h3>
+        <p>الأرشيف كله محفوظ في مجلد على جهازك: لكل عنصر ملف JSON مع صوره. انسخ المجلد إلى أي كمبيوتر آخر، وافتح التطبيق هناك واختر المجلد نفسه، لتجد كل شيء موجودًا بدون أي استيراد.</p>
+        <div id="folder-state" style="margin:14px 0 18px"></div>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" id="pick-folder">اختيار مجلد الأرشيف</button>
+          <button class="btn hidden" type="button" id="grant-folder">السماح بالوصول للمجلد</button>
+        </div>
+      </div>
+      <div class="card panel hidden" id="folder-fallback">
+        <h3>الحفظ في مجلد غير متاح هنا</h3>
+        <p>هذا المتصفح لا يدعم الحفظ داخل مجلد، لذلك تُحفظ البيانات داخل المتصفح فقط. استخدم النسخة الاحتياطية (تصدير) لنقل الأرشيف، أو افتح التطبيق في Chrome أو Edge على ويندوز.</p>
+      </div>
+    </div>
   </section>
 
   <!-- ================= ADD / EDIT ================= -->
