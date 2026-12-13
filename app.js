@@ -89,12 +89,14 @@
   }
 
   /* =========================================================
-     Storage: IndexedDB, with a localStorage fallback
-     (file:// pages in some browsers have no IndexedDB)
+     Storage
+     fs  : a real folder on disk (File System Access API), the
+           archive itself. Falls back to idb, then localStorage.
      ========================================================= */
   var DB_NAME = 'work-archive';
-  var DB_VER = 1;
-  var backend = { kind: null, db: null };
+  var DB_VER = 2;
+  var backend = { kind: null, db: null, dir: null, pending: null };
+  var mem = { records: {}, folders: {}, blobs: {} };
 
   function idbReq(r) {
     return new Promise(function (res, rej) {
@@ -107,10 +109,8 @@
     return new Promise(function (res, rej) {
       var req;
       try { req = indexedDB.open(DB_NAME, DB_VER); } catch (e) { rej(e); return; }
-      var settled = false;
-      var timer = setTimeout(function () {
-        if (!settled) { settled = true; rej(new Error('timeout')); }
-      }, 4000);
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; rej(new Error('timeout')); } }, 4000);
       req.onupgradeneeded = function () {
         var db = req.result;
         if (!db.objectStoreNames.contains('entries')) {
@@ -124,112 +124,280 @@
         }
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       };
-      req.onsuccess = function () {
-        if (settled) return;
-        settled = true; clearTimeout(timer);
-        res(req.result);
-      };
-      req.onerror = function () {
-        if (settled) return;
-        settled = true; clearTimeout(timer);
-        rej(req.error || new Error('idb open failed'));
-      };
-      req.onblocked = function () {
-        if (settled) return;
-        settled = true; clearTimeout(timer);
-        rej(new Error('idb blocked'));
-      };
+      req.onsuccess = function () { if (done) return; done = true; clearTimeout(timer); res(req.result); };
+      req.onerror = function () { if (done) return; done = true; clearTimeout(timer); rej(req.error || new Error('idb')); };
+      req.onblocked = function () { if (done) return; done = true; clearTimeout(timer); rej(new Error('blocked')); };
     });
   }
 
-  var LS = {
-    ENTRIES: 'wa.entries.v1',
-    PEOPLE: 'wa.people.v1',
-    PHOTO: 'wa.photo.v1.',
-    read: function (key, fallback) {
-      try {
-        var raw = localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : fallback;
-      } catch (e) { return fallback; }
-    },
-    write: function (key, val) {
-      localStorage.setItem(key, JSON.stringify(val));
+  function idbMeta(key, value) {
+    if (!backend.db) return Promise.resolve(null);
+    var t = backend.db.transaction('meta', value === undefined ? 'readonly' : 'readwrite');
+    var st = t.objectStore('meta');
+    if (value === undefined) {
+      return idbReq(st.get(key)).then(function (row) { return row ? row.value : null; });
     }
+    return idbReq(st.put({ key: key, value: value }));
+  }
+
+  var LS = {
+    ENTRIES: 'wa.entries.v1', PEOPLE: 'wa.people.v1', PHOTO: 'wa.photo.v1.',
+    read: function (k, d) { try { var r = localStorage.getItem(k); return r ? JSON.parse(r) : d; } catch (e) { return d; } },
+    write: function (k, v) { localStorage.setItem(k, JSON.stringify(v)); }
   };
+
+  /* ---------- folder helpers ---------- */
+  async function fsEntriesDir(create) {
+    return backend.dir.getDirectoryHandle('entries', { create: !!create });
+  }
+
+  async function fsEntryDir(entryId, create) {
+    var name = mem.folders[entryId];
+    if (!name) {
+      var rec = mem.records[entryId];
+      if (!rec) return null;
+      name = rec._folder;
+    }
+    if (!name) return null;
+    var root = await fsEntriesDir(create);
+    return root.getDirectoryHandle(name, { create: !!create });
+  }
+
+  async function fsWrite(dir, name, data) {
+    var fh = await dir.getFileHandle(name, { create: true });
+    var w = await fh.createWritable();
+    await w.write(data);
+    await w.close();
+  }
+
+  async function fsReadJSON(dir, name) {
+    var fh = await dir.getFileHandle(name);
+    var f = await fh.getFile();
+    return JSON.parse(await f.text());
+  }
+
+  function sortEntries(rows) {
+    return rows.sort(function (a, b) {
+      if (a.date === b.date) return (b.createdAt || 0) - (a.createdAt || 0);
+      return a.date < b.date ? 1 : -1;
+    });
+  }
 
   var store = {
     kind: null,
+    supportsFolder: function () { return typeof window.showDirectoryPicker === 'function'; },
 
     init: function () {
       var self = this;
       return openIDB().then(function (db) {
         backend.db = db;
-        backend.kind = 'idb';
-        self.kind = 'idb';
+        return idbMeta('dirHandle');
       }).catch(function () {
-        // probe localStorage
-        try {
-          localStorage.setItem('wa.probe', '1');
-          localStorage.removeItem('wa.probe');
-          backend.kind = 'ls';
-          self.kind = 'ls';
-        } catch (e) {
-          backend.kind = null;
-          self.kind = 'none';
+        backend.db = null;
+        return null;
+      }).then(async function (handle) {
+        if (handle && handle.queryPermission) {
+          try {
+            var perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm === 'granted') {
+              backend.dir = handle;
+              self.kind = backend.kind = 'fs';
+              await store.loadFS();
+              return;
+            }
+            backend.pending = handle;
+            self.kind = backend.kind = 'fs-pending';
+            return;
+          } catch (e) { /* fall through */ }
         }
+        if (self.supportsFolder() && backend.db) {
+          self.kind = backend.kind = 'unset';
+          return;
+        }
+        if (backend.db) { self.kind = backend.kind = 'idb'; return; }
+        try {
+          localStorage.setItem('wa.probe', '1'); localStorage.removeItem('wa.probe');
+          self.kind = backend.kind = 'ls';
+        } catch (e) { self.kind = backend.kind = 'none'; }
       });
     },
 
-    /* ---- entries ---- */
+    /* ---------- folder lifecycle ---------- */
+    chooseFolder: async function () {
+      var dir = await window.showDirectoryPicker({ id: 'work-archive', mode: 'readwrite', startIn: 'documents' });
+      backend.dir = dir;
+      backend.pending = null;
+      store.kind = backend.kind = 'fs';
+      await idbMeta('dirHandle', dir);
+      await fsEntriesDir(true);
+      try { await dir.getFileHandle('people.json'); }
+      catch (e) { await fsWrite(dir, 'people.json', '[]'); }
+      await store.loadFS();
+    },
+
+    reattach: async function () {
+      var handle = backend.pending || backend.dir;
+      if (!handle) throw new Error('no handle');
+      var perm = await handle.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') throw new Error('denied');
+      backend.dir = handle;
+      backend.pending = null;
+      store.kind = backend.kind = 'fs';
+      await store.loadFS();
+    },
+
+    loadFS: async function () {
+      mem.records = {}; mem.folders = {}; mem.blobs = {};
+      var root = await fsEntriesDir(true);
+      for await (var item of root.entries()) {
+        var h = item[1], name = item[0];
+        if (h.kind !== 'directory') continue;
+        try {
+          var rec = await fsReadJSON(h, 'record.json');
+          rec._folder = name;
+          mem.records[rec.id] = rec;
+          mem.folders[rec.id] = name;
+        } catch (e) { /* not an entry folder */ }
+      }
+    },
+
+    folderName: function () { return backend.dir ? backend.dir.name : ''; },
+
+    /* ---------- entries ---------- */
     listEntries: function () {
+      if (backend.kind === 'fs') {
+        return (async function () {
+          var rows = [];
+          Object.keys(mem.records).forEach(function (id) { rows.push(mem.records[id]); });
+          return sortEntries(rows.map(function (r) {
+            return {
+              id: r.id, date: r.date, type: r.type, title: r.title, notes: r.notes || '',
+              people: r.people || [], createdAt: r.createdAt || 0, updatedAt: r.updatedAt || 0,
+              _folder: r._folder
+            };
+          }));
+        })();
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('entries', 'readonly');
-        return idbReq(t.objectStore('entries').getAll()).then(function (rows) {
-          return (rows || []).sort(function (a, b) {
-            if (a.date === b.date) return (b.createdAt || 0) - (a.createdAt || 0);
-            return a.date < b.date ? 1 : -1;
-          });
-        });
+        return idbReq(t.objectStore('entries').getAll()).then(function (rows) { return sortEntries(rows || []); });
       }
-      if (backend.kind === 'ls') {
-        var rows = LS.read(LS.ENTRIES, []);
-        return Promise.resolve(rows.sort(function (a, b) {
-          if (a.date === b.date) return (b.createdAt || 0) - (a.createdAt || 0);
-          return a.date < b.date ? 1 : -1;
-        }));
-      }
+      if (backend.kind === 'ls') return Promise.resolve(sortEntries(LS.read(LS.ENTRIES, [])));
       return Promise.resolve([]);
     },
 
-    saveEntry: function (entry) {
+    saveEntryWithPhotos: function (entry, photos, removed) {
+      if (backend.kind === 'fs') {
+        return (async function () {
+          var root = await fsEntriesDir(true);
+          var folder = entry.date + '-' + String(entry.id).slice(-6);
+          var old = mem.folders[entry.id];
+          var dir = await root.getDirectoryHandle(folder, { create: true });
+          var rec = {
+            id: entry.id, date: entry.date, type: entry.type, title: entry.title,
+            notes: entry.notes || '', people: entry.people || [],
+            createdAt: entry.createdAt || 0, updatedAt: entry.updatedAt || 0, photos: []
+          };
+          for (var i = 0; i < photos.length; i++) {
+            var p = photos[i];
+            var fn = 'photo-' + (i + 1) + '.jpg', tn = 'thumb-' + (i + 1) + '.jpg';
+            await fsWrite(dir, fn, p.data);
+            await fsWrite(dir, tn, p.thumb || p.data);
+            rec.photos.push({
+              id: p.id, order: i, name: p.name || '', type: p.type || 'image/jpeg',
+              width: p.width || 0, height: p.height || 0, file: fn, thumb: tn
+            });
+          }
+          await fsWrite(dir, 'record.json', JSON.stringify(rec, null, 2));
+          if (old && old !== folder) { try { await root.removeEntry(old, { recursive: true }); } catch (e) {} }
+          rec._folder = folder;
+          mem.records[entry.id] = rec;
+          mem.folders[entry.id] = folder;
+        })();
+      }
       if (backend.kind === 'idb') {
-        var t = backend.db.transaction('entries', 'readwrite');
-        return idbReq(t.objectStore('entries').put(entry));
+        var db = backend.db;
+        var t1 = db.transaction('entries', 'readwrite');
+        return idbReq(t1.objectStore('entries').put(entry)).then(function () {
+          var t2 = db.transaction('photos', 'readwrite');
+          var st = t2.objectStore('photos');
+          (removed || []).forEach(function (p) { st.delete(p.id); });
+          photos.forEach(function (p, i) {
+            st.put({
+              id: p.id, entryId: entry.id, order: i, name: p.name || '', type: p.type || 'image/jpeg',
+              data: p.data, thumb: p.thumb || p.data, width: p.width || 0, height: p.height || 0
+            });
+          });
+          return new Promise(function (res, rej) { t2.oncomplete = res; t2.onerror = function () { rej(t2.error); }; });
+        });
       }
       if (backend.kind === 'ls') {
         var rows = LS.read(LS.ENTRIES, []);
         var i = rows.findIndex(function (r) { return r.id === entry.id; });
         if (i >= 0) rows[i] = entry; else rows.push(entry);
         LS.write(LS.ENTRIES, rows);
+        (removed || []).forEach(function (p) { localStorage.removeItem(LS.PHOTO + p.entryId + '.' + p.id); });
+        photos.forEach(function (p, n) {
+          LS.write(LS.PHOTO + entry.id + '.' + p.id, {
+            id: p.id, entryId: entry.id, order: n, name: p.name || '', type: p.type || 'image/jpeg',
+            data: p.data, thumb: p.thumb || p.data, width: p.width || 0, height: p.height || 0
+          });
+        });
         return Promise.resolve();
       }
       return Promise.reject(new Error('no storage'));
     },
 
     deleteEntry: function (id) {
+      if (backend.kind === 'fs') {
+        return (async function () {
+          var name = mem.folders[id] || (mem.records[id] && mem.records[id]._folder);
+          if (name) {
+            var root = await fsEntriesDir(false);
+            try { await root.removeEntry(name, { recursive: true }); } catch (e) {}
+          }
+          delete mem.records[id]; delete mem.folders[id];
+        })();
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('entries', 'readwrite');
         return idbReq(t.objectStore('entries').delete(id));
       }
       if (backend.kind === 'ls') {
         LS.write(LS.ENTRIES, LS.read(LS.ENTRIES, []).filter(function (r) { return r.id !== id; }));
-        return Promise.resolve();
       }
       return Promise.resolve();
     },
 
-    /* ---- photos ---- */
+    /* ---------- photos ---------- */
     listPhotos: function (entryId) {
+      if (backend.kind === 'fs') {
+        return (async function () {
+          var rec = mem.records[entryId];
+          if (!rec || !rec.photos) return [];
+          var dir = await fsEntryDir(entryId, false);
+          if (!dir) return [];
+          var out = [];
+          for (var i = 0; i < rec.photos.length; i++) {
+            var p = rec.photos[i];
+            var photo = {
+              id: p.id, entryId: entryId, order: p.order || 0, name: p.name || '',
+              type: p.type || 'image/jpeg', width: p.width || 0, height: p.height || 0,
+              data: mem.blobs[p.id] || null, thumb: mem.blobs[p.id + ':t'] || null,
+              _file: p.file, _thumbFile: p.thumb || p.file
+            };
+            if (!photo.thumb) {
+              try {
+                var tf = await dir.getFileHandle(photo._thumbFile);
+                photo.thumb = await tf.getFile();
+                mem.blobs[p.id + ':t'] = photo.thumb;
+              } catch (e) {}
+            }
+            out.push(photo);
+          }
+          return out;
+        })();
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('photos', 'readonly');
         var idx = t.objectStore('photos').index('entryId');
@@ -250,50 +418,34 @@
       return Promise.resolve([]);
     },
 
-    allPhotos: function () {
-      if (backend.kind === 'idb') {
-        var t = backend.db.transaction('photos', 'readonly');
-        return idbReq(t.objectStore('photos').getAll()).then(function (r) { return r || []; });
-      }
-      if (backend.kind === 'ls') {
-        var out = [];
-        for (var i = 0; i < localStorage.length; i++) {
-          var k = localStorage.key(i);
-          if (k && k.indexOf(LS.PHOTO) === 0) {
-            try { out.push(JSON.parse(localStorage.getItem(k))); } catch (e) {}
-          }
-        }
-        return Promise.resolve(out);
-      }
-      return Promise.resolve([]);
+    /* read the full image for a photo (lazy, for the folder backend) */
+    photoData: async function (photo) {
+      if (photo.data) return photo.data;
+      if (backend.kind !== 'fs') return null;
+      if (mem.blobs[photo.id]) { photo.data = mem.blobs[photo.id]; return photo.data; }
+      try {
+        var dir = await fsEntryDir(photo.entryId, false);
+        var fh = await dir.getFileHandle(photo._file);
+        photo.data = await fh.getFile();
+        mem.blobs[photo.id] = photo.data;
+        return photo.data;
+      } catch (e) { return null; }
     },
 
-    putPhoto: function (photo) {
-      if (backend.kind === 'idb') {
-        var t = backend.db.transaction('photos', 'readwrite');
-        return idbReq(t.objectStore('photos').put(photo));
-      }
-      if (backend.kind === 'ls') {
-        LS.write(LS.PHOTO + photo.entryId + '.' + photo.id, photo);
-        return Promise.resolve();
-      }
-      return Promise.reject(new Error('no storage'));
-    },
+    allPhotos: function () { return []; },
 
-    deletePhoto: function (photo) {
-      if (backend.kind === 'idb') {
-        var t = backend.db.transaction('photos', 'readwrite');
-        return idbReq(t.objectStore('photos').delete(photo.id));
-      }
-      if (backend.kind === 'ls') {
-        localStorage.removeItem(LS.PHOTO + photo.entryId + '.' + photo.id);
-        return Promise.resolve();
-      }
-      return Promise.resolve();
-    },
-
-    /* ---- people roster ---- */
+    /* ---------- people roster ---------- */
     listPeople: function () {
+      if (backend.kind === 'fs') {
+        return (async function () {
+          try {
+            var f = await backend.dir.getFileHandle('people.json');
+            var arr = JSON.parse(await (await f.getFile()).text());
+            return (arr || []).map(function (n) { return { id: n, name: n }; })
+              .sort(function (a, b) { return a.name.localeCompare(b.name, 'ar'); });
+          } catch (e) { return []; }
+        })();
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('people', 'readonly');
         return idbReq(t.objectStore('people').getAll()).then(function (rows) {
@@ -308,7 +460,13 @@
       return Promise.resolve([]);
     },
 
-    savePerson: function (person) {
+    savePerson: async function (person) {
+      if (backend.kind === 'fs') {
+        var list = await store.listPeople();
+        if (!list.some(function (p) { return p.name === person.name; })) list.push({ id: person.name, name: person.name });
+        await fsWrite(backend.dir, 'people.json', JSON.stringify(list.map(function (p) { return p.name; }), null, 2));
+        return;
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('people', 'readwrite');
         return idbReq(t.objectStore('people').put(person));
@@ -318,21 +476,23 @@
         var i = rows.findIndex(function (r) { return r.id === person.id; });
         if (i >= 0) rows[i] = person; else rows.push(person);
         LS.write(LS.PEOPLE, rows);
-        return Promise.resolve();
       }
-      return Promise.resolve();
     },
 
-    deletePerson: function (id) {
+    deletePerson: async function (id) {
+      if (backend.kind === 'fs') {
+        var list = await store.listPeople();
+        await fsWrite(backend.dir, 'people.json', JSON.stringify(
+          list.filter(function (p) { return p.id !== id; }).map(function (p) { return p.name; }), null, 2));
+        return;
+      }
       if (backend.kind === 'idb') {
         var t = backend.db.transaction('people', 'readwrite');
         return idbReq(t.objectStore('people').delete(id));
       }
       if (backend.kind === 'ls') {
         LS.write(LS.PEOPLE, LS.read(LS.PEOPLE, []).filter(function (r) { return r.id !== id; }));
-        return Promise.resolve();
       }
-      return Promise.resolve();
     }
   };
 
@@ -360,9 +520,7 @@
   }
 
   function releasePhotoUrls() {
-    urlCache.forEach(function (url) {
-      try { URL.revokeObjectURL(url); } catch (e) {}
-    });
+    urlCache.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
     urlCache.clear();
   }
 
@@ -514,7 +672,7 @@
   /* =========================================================
      Navigation
      ========================================================= */
-  var VIEWS = ['library', 'add', 'entry', 'people', 'backup'];
+  var VIEWS = ['library', 'add', 'entry', 'people', 'backup', 'folder'];
 
   function switchView(name) {
     state.view = name;
@@ -531,9 +689,92 @@
   }
 
   /* =========================================================
+     Folder: the archive lives on disk
+     ========================================================= */
+  function folderExplain() {
+    return 'هذا المجلد هو الأرشيف نفسه: كل عنصر محفوظ داخله كملف JSON مع صوره. ' +
+      'لنقله إلى كمبيوتر آخر انسخ المجلد كما هو، ثم افتح التطبيق هناك واختر المجلد نفسه.';
+  }
+
+  function renderFolderState() {
+    var el = $('#folder-state');
+    if (!el) return;
+    var k = store.kind, html = '';
+    if (k === 'fs') {
+      html = '<div class="folder-path"><span class="hint">المجلد الحالي</span>' +
+        '<strong id="folder-name">' + esc(store.folderName() || 'مجلد الأرشيف') + '</strong></div>' +
+        '<div class="hint" style="margin-top:8px">' + folderExplain() + '</div>';
+    } else if (k === 'fs-pending') {
+      html = '<div class="hint">مجلد الأرشيف محفوظ من قبل، ويحتاج إذنك مرة واحدة للوصول إليه.</div>';
+    } else if (k === 'unset') {
+      html = '<div class="hint">لم يتم اختيار مجلد بعد. اختر مجلدًا جديدًا أو مجلدًا فيه أرشيف سابق.</div>';
+    } else {
+      html = '<div class="hint">هذا المتصفح لا يسمح بالحفظ في مجلد، والبيانات محفوظة داخل المتصفح فقط. ' +
+        'افتح التطبيق في Chrome أو Edge على ويندوز للحصول على مجلد الأرشيف، أو استخدم التصدير.</div>';
+    }
+    el.innerHTML = html;
+    var pick = $('#pick-folder'), grant = $('#grant-folder'), fb = $('#folder-fallback');
+    if (pick) pick.classList.toggle('hidden', !store.supportsFolder());
+    if (grant) grant.classList.toggle('hidden', k !== 'fs-pending');
+    if (fb) fb.classList.toggle('hidden', !(k === 'idb' || k === 'ls' || k === 'none'));
+  }
+
+  function renderFolderBanner() {
+    var host = $('#folder-banner');
+    if (!host) return;
+    var k = store.kind;
+    if (k === 'fs-pending') {
+      host.innerHTML = '<div class="card panel folder-callout"><h3>مجلد الأرشيف جاهز</h3>' +
+        '<p>يحتاج Chrome إذنك مرة واحدة للوصول إلى مجلد الأرشيف على جهازك.</p>' +
+        '<div class="actions"><button class="btn btn-primary" type="button" id="banner-grant">السماح بالوصول للمجلد</button></div></div>';
+      var b = $('#banner-grant');
+      if (b) b.addEventListener('click', doGrant);
+      return;
+    }
+    if (k === 'unset') {
+      host.innerHTML = '<div class="card panel folder-callout"><h3>اختر مجلد الأرشيف</h3>' +
+        '<p>كل ما تحفظه يُكتب داخل مجلد على جهازك، وينتقل معه إلى أي كمبيوتر آخر.</p>' +
+        '<div class="actions"><button class="btn btn-primary" type="button" id="banner-pick">اختيار مجلد الأرشيف</button></div></div>';
+      var b2 = $('#banner-pick');
+      if (b2) b2.addEventListener('click', doPickFolder);
+      return;
+    }
+    host.innerHTML = '';
+  }
+
+  function afterFolderChange() {
+    return refresh().then(function () {
+      renderFolderBanner(); renderFolderState();
+      renderLibrary(); renderPeopleView(); renderBackupStats();
+    });
+  }
+
+  function doPickFolder() {
+    return store.chooseFolder().then(afterFolderChange).then(function () {
+      toast('تم اختيار مجلد الأرشيف');
+      switchView('library');
+    }).catch(function (e) {
+      if (e && e.name === 'AbortError') return;
+      toast('تعذّر اختيار المجلد');
+    });
+  }
+
+  function doGrant() {
+    return store.reattach().then(afterFolderChange).then(function () {
+      toast('تم السماح بالوصول للمجلد');
+    }).catch(function () {
+      toast('لم يتم السماح بالوصول للمجلد');
+    });
+  }
+
+  /* =========================================================
      Refresh + library render
      ========================================================= */
   function refresh() {
+    if (store.kind === 'unset' || store.kind === 'fs-pending' || store.kind === 'none') {
+      state.entries = []; state.people = []; state.photosByEntry = {};
+      return Promise.resolve();
+    }
     return store.listEntries().then(function (entries) {
       state.entries = entries;
       return store.listPeople();
@@ -677,6 +918,13 @@
           '<span class="spacer"></span><span>اضغط على الصورة للتكبير</span></div>' +
           '</div>';
       }).join('');
+      photos.forEach(function (p, i) {
+        if (photoSrc(p)) return;
+        store.photoData(p).then(function () {
+          var img = host.querySelector('img[data-zoom="' + i + '"]');
+          if (img && photoSrc(p)) img.src = photoSrc(p);
+        });
+      });
     }
     switchView('entry');
   }
@@ -928,28 +1176,9 @@
 
     var removed = (state.removedPhotos || []).slice();
     state.removedPhotos = [];
+    var photoList = state.draftPhotos.map(function (d) { return d.photo; });
 
-    return store.saveEntry(entry).then(function () {
-      var chain = Promise.resolve();
-      removed.forEach(function (p) { chain = chain.then(function () { return store.deletePhoto(p); }); });
-      var order = 0;
-      state.draftPhotos.forEach(function (d) {
-        chain = chain.then(function () {
-          var p = d.photo;
-          return store.putPhoto({
-            id: p.id,
-            entryId: id,
-            order: order++,
-            name: p.name || '',
-            type: p.type || 'image/jpeg',
-            data: p.data,
-            thumb: p.thumb || p.data,
-            width: p.width || 0,
-            height: p.height || 0
-          });
-        });
-      });
-      return chain;
+    return store.saveEntryWithPhotos(entry, photoList, removed).then(function () {
     }).then(function () {
       toast(existing ? 'تم تحديث العنصر' : 'تم حفظ العنصر');
       state.editingId = null;
@@ -1036,7 +1265,9 @@
     state.entries.forEach(function (entry) {
       (state.photosByEntry[entry.id] || []).forEach(function (p) {
         chain = chain.then(function () {
-          return Promise.all([blobToDataURL(p.data), blobToDataURL(p.thumb || p.data)]).then(function (urls) {
+          return Promise.resolve(store.photoData(p)).then(function (full) {
+            return Promise.all([blobToDataURL(full), blobToDataURL(p.thumb || full)]);
+          }).then(function (urls) {
             photos.push({
               id: p.id, entryId: entry.id, order: p.order || 0,
               name: p.name || '', type: p.type || 'image/jpeg',
@@ -1120,6 +1351,23 @@
         });
       });
 
+      var photosByEntry = {};
+      (data.photos || []).forEach(function (p) {
+        if (!p || !p.id || !p.data) return;
+        var payload = {
+          id: p.id, entryId: p.entryId, order: p.order || 0, name: p.name || '',
+          type: p.type || 'image/jpeg', width: p.width || 0, height: p.height || 0
+        };
+        if (store.kind === 'ls') {
+          payload.data = p.data;
+          payload.thumb = p.thumb || p.data;
+        } else {
+          payload.data = dataURLToBlob(p.data);
+          payload.thumb = p.thumb ? dataURLToBlob(p.thumb) : payload.data;
+        }
+        (photosByEntry[p.entryId] = photosByEntry[p.entryId] || []).push(payload);
+      });
+
       data.entries.forEach(function (e) {
         if (!e || !e.id || existingIds[e.id]) return;
         existingIds[e.id] = true;
@@ -1134,31 +1382,9 @@
           createdAt: e.createdAt || Date.now(),
           updatedAt: e.updatedAt || Date.now()
         };
-        chain = chain.then(function () { return store.saveEntry(entry); });
-      });
-
-      (data.photos || []).forEach(function (p) {
-        if (!p || !p.id || !p.data) return;
-        addedPhotos++;
-        chain = chain.then(function () {
-          var payload = {
-            id: p.id,
-            entryId: p.entryId,
-            order: p.order || 0,
-            name: p.name || '',
-            type: p.type || 'image/jpeg',
-            width: p.width || 0,
-            height: p.height || 0
-          };
-          if (store.kind === 'ls') {
-            payload.data = p.data;
-            payload.thumb = p.thumb || p.data;
-          } else {
-            payload.data = dataURLToBlob(p.data);
-            payload.thumb = p.thumb ? dataURLToBlob(p.thumb) : payload.data;
-          }
-          return store.putPhoto(payload);
-        });
+        var pics = (photosByEntry[e.id] || []).sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+        addedPhotos += pics.length;
+        chain = chain.then(function () { return store.saveEntryWithPhotos(entry, pics, []); });
       });
 
       return chain.then(function () {
@@ -1203,6 +1429,12 @@
     var entry = state.entries.find(function (e) { return e.id === id; });
     if (!entry) return;
     var photos = state.photosByEntry[id] || [];
+    Promise.all(photos.map(function (p) { return store.photoData(p); })).then(function () {
+      buildPrint(entry, photos);
+    });
+  }
+
+  function buildPrint(entry, photos) {
     var root = $('#print-root');
 
     var peopleLine = (entry.people && entry.people.length) ? entry.people.join('، ') : '—';
@@ -1273,6 +1505,7 @@
         if (target === 'library') { renderLibrary(); switchView('library'); return; }
         if (target === 'people') { renderPeopleView(); switchView('people'); return; }
         if (target === 'backup') { renderBackupStats(); switchView('backup'); return; }
+        if (target === 'folder') { renderFolderState(); switchView('folder'); return; }
       });
     });
 
@@ -1415,6 +1648,10 @@
       });
     });
 
+    // folder
+    if ($('#pick-folder')) $('#pick-folder').addEventListener('click', doPickFolder);
+    if ($('#grant-folder')) $('#grant-folder').addEventListener('click', doGrant);
+
     // backup
     $('#export-btn').addEventListener('click', doExport);
     $('#import-btn').addEventListener('click', function () { $('#import-file').click(); });
@@ -1453,10 +1690,12 @@
       }
       return refresh().then(function () {
         wireEvents();
+        renderFolderBanner();
+        renderFolderState();
         renderLibrary();
         renderPeopleView();
         renderBackupStats();
-        switchView('library');
+        switchView((store.kind === 'unset' || store.kind === 'fs-pending') ? 'folder' : 'library');
       });
     }).catch(function (e) {
       toast('تعذّر تشغيل الأرشيف');
