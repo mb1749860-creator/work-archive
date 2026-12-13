@@ -584,3 +584,17 @@ footer.app-foot .maker { letter-spacing: .2px; }
   .pr-photo .cap { font-size: 9pt; color: #666; text-align: center; margin-top: 4px; }
   .pr-foot { font-size: 9pt; color: #666; border-top: 1px solid #ccc; padding-top: 6px; margin-top: 14px; }
 }
+
+/* ---------- folder ---------- */
+.folder-path {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--accent-soft);
+  border: 1px solid #cfe0dc;
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+.folder-path strong { font-size: 18px; color: var(--accent-dark); word-break: break-all; }
+.folder-callout { border-color: #cfe0dc; background: #fbfdfc; margin-bottom: 20px; }
+.folder-callout h3 { color: var(--accent-dark); }
