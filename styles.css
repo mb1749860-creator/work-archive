@@ -560,7 +560,9 @@ footer.app-foot .maker { letter-spacing: .2px; }
   .entry-side { display: none; }
   .detail-title { font-size: 20px; }
   .form-card, .panel { padding: 16px; }
-  .searchbar { padding: 14px; grid-template-columns: 1fr; }
+  .searchbar { padding: 14px; grid-template-columns: 1fr 1fr; }
+  .searchbar .search-cell { grid-column: 1 / -1; }
+  .searchbar .field:last-child { grid-column: 1 / -1; }
   .thumb { width: 84px; height: 84px; }
 }
 
@@ -578,7 +580,7 @@ footer.app-foot .maker { letter-spacing: .2px; }
   .pr-meta { font-size: 11pt; margin: 10px 0 18px; }
   .pr-meta div { margin-bottom: 3px; }
   .pr-photo { margin: 0 0 14px; page-break-inside: avoid; }
-  .pr-photo img { max-width: 100%; max-height: 220mm; display: block; margin: 0 auto; }
+  .pr-photo img { max-width: 100%; max-height: 150mm; width: auto; height: auto; display: block; margin: 0 auto; }
   .pr-photo .cap { font-size: 9pt; color: #666; text-align: center; margin-top: 4px; }
   .pr-foot { font-size: 9pt; color: #666; border-top: 1px solid #ccc; padding-top: 6px; margin-top: 14px; }
 }
