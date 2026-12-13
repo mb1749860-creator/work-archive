@@ -1,5 +1,5 @@
 /* أرشيف العمل — service worker. Precaches the whole app so it opens with no network. */
-var CACHE = 'work-archive-v1';
+var CACHE = 'work-archive-v2';
 var ASSETS = [
   './',
   './index.html',
