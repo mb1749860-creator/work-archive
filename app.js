@@ -183,8 +183,83 @@
     });
   }
 
+  async function idbSaveEntry(entry, photos, removed) {
+    var db = backend.db;
+    if (!db) throw new Error('no idb');
+    await idbReq(db.transaction('entries', 'readwrite').objectStore('entries').put(entry));
+    var t2 = db.transaction('photos', 'readwrite');
+    var st = t2.objectStore('photos');
+    (removed || []).forEach(function (p) { st.delete(p.id); });
+    photos.forEach(function (p, i) {
+      st.put({
+        id: p.id, entryId: entry.id, order: i, name: p.name || '', type: p.type || 'image/jpeg',
+        data: p.data, thumb: p.thumb || p.data, width: p.width || 0, height: p.height || 0
+      });
+    });
+    await new Promise(function (res, rej) { t2.oncomplete = res; t2.onerror = function () { rej(t2.error); }; });
+  }
+
+  async function fsWriteEntry(entry, photos) {
+    var root = await fsEntriesDir(true);
+    var folder = entry.date + '-' + String(entry.id).slice(-6);
+    var old = mem.folders[entry.id];
+    var dir = await root.getDirectoryHandle(folder, { create: true });
+    var rec = {
+      id: entry.id, date: entry.date, type: entry.type, title: entry.title,
+      notes: entry.notes || '', people: entry.people || [],
+      createdAt: entry.createdAt || 0, updatedAt: entry.updatedAt || 0, photos: []
+    };
+    for (var i = 0; i < photos.length; i++) {
+      var p = photos[i];
+      var fn = 'photo-' + (i + 1) + '.jpg', tn = 'thumb-' + (i + 1) + '.jpg';
+      await fsWrite(dir, fn, p.data);
+      await fsWrite(dir, tn, p.thumb || p.data);
+      rec.photos.push({
+        id: p.id, order: i, name: p.name || '', type: p.type || 'image/jpeg',
+        width: p.width || 0, height: p.height || 0, file: fn, thumb: tn
+      });
+    }
+    await fsWrite(dir, 'record.json', JSON.stringify(rec, null, 2));
+    if (old && old !== folder) { try { await root.removeEntry(old, { recursive: true }); } catch (e) {} }
+    rec._folder = folder;
+    mem.records[entry.id] = rec;
+    mem.folders[entry.id] = folder;
+  }
+
+  async function flushPendingToFolder() {
+    if (backend.kind !== 'fs' || !backend.db) return 0;
+    var rows = [];
+    try {
+      rows = await idbReq(backend.db.transaction('entries', 'readonly').objectStore('entries').getAll());
+    } catch (e) { return 0; }
+    var n = 0;
+    for (var k = 0; k < (rows || []).length; k++) {
+      var e = rows[k];
+      if (mem.records[e.id]) continue;
+      try {
+        var idx = backend.db.transaction('photos', 'readonly').objectStore('photos').index('entryId');
+        var pics = await idbReq(idx.getAll(IDBKeyRange.only(e.id)));
+        await fsWriteEntry(e, (pics || []).sort(function (a, b) { return (a.order || 0) - (b.order || 0); }));
+        n++;
+      } catch (err) { /* keep it on the device */ }
+    }
+    if (n) { await store.loadFS(); store.fsBroken = false; }
+    return n;
+  }
+
   var store = {
     kind: null,
+    fsBroken: false,
+    lastFsError: '',
+
+    useDeviceStorage: function () {
+      var k = backend.db ? 'idb' : 'ls';
+      store.kind = backend.kind = k;
+      store.fsBroken = false;
+      if (backend.db) idbMeta('mode', 'device');
+      return Promise.resolve(k);
+    },
+
     supportsFolder: function () { return typeof window.showDirectoryPicker === 'function'; },
 
     init: function () {
@@ -196,6 +271,14 @@
         backend.db = null;
         return null;
       }).then(async function (handle) {
+        var deviceMode = false;
+        if (backend.db) {
+          try { deviceMode = (await idbMeta('mode')) === 'device'; } catch (e) {}
+        }
+        if (deviceMode) {
+          self.kind = backend.kind = backend.db ? 'idb' : 'ls';
+          return;
+        }
         if (handle && handle.queryPermission) {
           try {
             var perm = await handle.queryPermission({ mode: 'readwrite' });
@@ -229,6 +312,7 @@
       backend.pending = null;
       store.kind = backend.kind = 'fs';
       await idbMeta('dirHandle', dir);
+      await idbMeta('mode', 'folder');
       await fsEntriesDir(true);
       try { await dir.getFileHandle('people.json'); }
       catch (e) { await fsWrite(dir, 'people.json', '[]'); }
@@ -288,32 +372,14 @@
 
     saveEntryWithPhotos: function (entry, photos, removed) {
       if (backend.kind === 'fs') {
-        return (async function () {
-          var root = await fsEntriesDir(true);
-          var folder = entry.date + '-' + String(entry.id).slice(-6);
-          var old = mem.folders[entry.id];
-          var dir = await root.getDirectoryHandle(folder, { create: true });
-          var rec = {
-            id: entry.id, date: entry.date, type: entry.type, title: entry.title,
-            notes: entry.notes || '', people: entry.people || [],
-            createdAt: entry.createdAt || 0, updatedAt: entry.updatedAt || 0, photos: []
-          };
-          for (var i = 0; i < photos.length; i++) {
-            var p = photos[i];
-            var fn = 'photo-' + (i + 1) + '.jpg', tn = 'thumb-' + (i + 1) + '.jpg';
-            await fsWrite(dir, fn, p.data);
-            await fsWrite(dir, tn, p.thumb || p.data);
-            rec.photos.push({
-              id: p.id, order: i, name: p.name || '', type: p.type || 'image/jpeg',
-              width: p.width || 0, height: p.height || 0, file: fn, thumb: tn
-            });
-          }
-          await fsWrite(dir, 'record.json', JSON.stringify(rec, null, 2));
-          if (old && old !== folder) { try { await root.removeEntry(old, { recursive: true }); } catch (e) {} }
-          rec._folder = folder;
-          mem.records[entry.id] = rec;
-          mem.folders[entry.id] = folder;
-        })();
+        return fsWriteEntry(entry, photos).then(function () {
+          store.fsBroken = false; store.lastFsError = '';
+        }).catch(async function (err) {
+          store.fsBroken = true;
+          store.lastFsError = String((err && (err.message || err.name)) || 'error');
+          try { await idbSaveEntry(entry, photos, removed); } catch (e2) { throw err; }
+          return 'device';
+        });
       }
       if (backend.kind === 'idb') {
         var db = backend.db;
@@ -714,8 +780,13 @@
     }
     el.innerHTML = html;
     var pick = $('#pick-folder'), grant = $('#grant-folder'), fb = $('#folder-fallback');
-    if (pick) pick.classList.toggle('hidden', !store.supportsFolder());
+    if (pick) {
+      pick.classList.toggle('hidden', !store.supportsFolder());
+      pick.textContent = (k === 'fs' || k === 'fs-pending') ? 'تغيير المجلد' : 'اختيار مجلد الأرشيف';
+    }
     if (grant) grant.classList.toggle('hidden', k !== 'fs-pending');
+    var dev = $('#folder-device');
+    if (dev) dev.classList.toggle('hidden', !(k === 'unset' || k === 'fs-pending'));
     if (fb) fb.classList.toggle('hidden', !(k === 'idb' || k === 'ls' || k === 'none'));
   }
 
@@ -739,6 +810,20 @@
       if (b2) b2.addEventListener('click', doPickFolder);
       return;
     }
+    if (k === 'fs' && store.fsBroken) {
+      host.innerHTML = '<div class="card panel folder-callout warn"><h3>تعذّر الحفظ في مجلد الأرشيف</h3>' +
+        '<p>تم حفظ العنصر على هذا الجهاز حتى لا يضيع. أعد توصيل المجلد ثم اضغط «إعادة الاتصال بالمجلد» لنسخه إليه.</p>' +
+        '<div class="actions"><button class="btn btn-primary" type="button" id="banner-grant">إعادة الاتصال بالمجلد</button>' +
+        '<button class="btn" type="button" id="banner-device">متابعة على هذا الجهاز</button></div></div>';
+      var bg = $('#banner-grant'), bd = $('#banner-device');
+      if (bg) bg.addEventListener('click', doGrant);
+      if (bd) bd.addEventListener('click', function () {
+        store.useDeviceStorage().then(afterFolderChange).then(function () {
+          toast('الأرشيف الآن على هذا الجهاز');
+        });
+      });
+      return;
+    }
     host.innerHTML = '';
   }
 
@@ -750,17 +835,25 @@
   }
 
   function doPickFolder() {
-    return store.chooseFolder().then(afterFolderChange).then(function () {
+    return store.chooseFolder().then(function () {
+      store.fsBroken = false;
+      return flushPendingToFolder();
+    }).then(afterFolderChange).then(function () {
       toast('تم اختيار مجلد الأرشيف');
       switchView('library');
     }).catch(function (e) {
-      if (e && e.name === 'AbortError') return;
-      toast('تعذّر اختيار المجلد');
+      var aborted = e && (e.name === 'AbortError' || e.name === 'NotAllowedError');
+      return store.useDeviceStorage().then(afterFolderChange).then(function () {
+        switchView('library');
+        toast(aborted
+          ? 'لم يتم اختيار مجلد، والأرشيف محفوظ على هذا الجهاز. يمكنك اختيار مجلد لاحقًا من تبويب المجلد.'
+          : 'تعذّر استخدام المجلد، والأرشيف محفوظ على هذا الجهاز. يمكنك المحاولة لاحقًا من تبويب المجلد.');
+      });
     });
   }
 
   function doGrant() {
-    return store.reattach().then(afterFolderChange).then(function () {
+    return store.reattach().then(function () { store.fsBroken = false; return flushPendingToFolder(); }).then(afterFolderChange).then(function () {
       toast('تم السماح بالوصول للمجلد');
     }).catch(function () {
       toast('لم يتم السماح بالوصول للمجلد');
@@ -1180,7 +1273,8 @@
 
     return store.saveEntryWithPhotos(entry, photoList, removed).then(function () {
     }).then(function () {
-      toast(existing ? 'تم تحديث العنصر' : 'تم حفظ العنصر');
+      toast(store.fsBroken ? 'تم الحفظ على هذا الجهاز (تعذّر الوصول للمجلد)' : (existing ? 'تم تحديث العنصر' : 'تم حفظ العنصر'));
+      if (store.fsBroken) renderFolderBanner();
       state.editingId = null;
       state.draftPhotos = [];
       state.draftPeople = [];
@@ -1651,6 +1745,12 @@
     // folder
     if ($('#pick-folder')) $('#pick-folder').addEventListener('click', doPickFolder);
     if ($('#grant-folder')) $('#grant-folder').addEventListener('click', doGrant);
+    if ($('#folder-device')) $('#folder-device').addEventListener('click', function () {
+      store.useDeviceStorage().then(afterFolderChange).then(function () {
+        switchView('library');
+        toast('الأرشيف محفوظ على هذا الجهاز');
+      });
+    });
 
     // backup
     $('#export-btn').addEventListener('click', doExport);
