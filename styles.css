@@ -598,3 +598,6 @@ footer.app-foot .maker { letter-spacing: .2px; }
 .folder-path strong { font-size: 18px; color: var(--accent-dark); word-break: break-all; }
 .folder-callout { border-color: #cfe0dc; background: #fbfdfc; margin-bottom: 20px; }
 .folder-callout h3 { color: var(--accent-dark); }
+
+.folder-callout.warn { border-color: #e6c6c0; background: #fdf6f4; }
+.folder-callout.warn h3 { color: var(--danger); }
